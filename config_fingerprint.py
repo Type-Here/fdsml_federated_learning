@@ -69,6 +69,29 @@ FEDDISCO_DEFAULTS = {
     'feddisco_b': 0.1,
 }
 
+# Values written into the hierarchy-only keys under the star topology, where
+# nothing reads them. Same job as the sentinels above: a star run must have ONE
+# fingerprint whatever `num_edges` or `cloud_period` happens to say, and every
+# row written before the hierarchy existed - all star runs - must still match a
+# new star run. Harmless in the configuration that runs, because the star
+# server never looks at these keys.
+HIERARCHY_INACTIVE_VALUES = {
+    'num_edges': -1,
+    'cloud_period': -1,
+    'edge_grouping': 'n/a',
+    'cloud_aggregation_algorithm': 'n/a',
+}
+
+# Mirrors the `config.get(key, default)` calls in `hierarchy.spec_from_config`,
+# for the same reason `FIPA_DEFAULTS` mirrors its call sites: the fingerprint
+# has to describe the run that happened. The cloud's rule defaults to the
+# edge's and is filled in by `normalize_hierarchy_keys` itself.
+HIERARCHY_DEFAULTS = {
+    'num_edges': 2,
+    'cloud_period': 1,
+    'edge_grouping': 'contiguous',
+}
+
 # What the augmentation dials read as when augmentation is off, and what they
 # fall back to when it is on. Mirrors `augmentation.augmentation_spec`.
 AUGMENTATION_INACTIVE_VALUES = {
@@ -99,6 +122,11 @@ EXTRA_FINGERPRINT_KEYS = (
     'fipa_pinv_rtol',
     'feddisco_a',
     'feddisco_b',
+    'topology',
+    'num_edges',
+    'cloud_period',
+    'edge_grouping',
+    'cloud_aggregation_algorithm',
 )
 
 
@@ -164,8 +192,9 @@ def normalize_feddisco_keys(entry: Dict) -> None:
     """Make the FedDisco keys comparable across runs, in place.
 
     Exactly the job `normalize_fipa_keys` does one algorithm over: `feddisco_a`
-    and `feddisco_b` describe an experiment only when FedDisco is the algorithm,
-    so under any other algorithm they are pinned to a sentinel. Without it a
+    and `feddisco_b` describe an experiment only when some level of the run
+    applies FedDisco - the clients' aggregator, or the cloud of a hierarchical
+    run (`_feddisco_in_use`) - so otherwise they are pinned to a sentinel. Without it a
     FedAvg run declaring `feddisco_a = 0.5` and one declaring `0.7` would count
     as two different experiments and both would be queued.
 
@@ -179,12 +208,57 @@ def normalize_feddisco_keys(entry: Dict) -> None:
     Args:
         entry: a generated configuration or a CSV row. Modified in place.
     """
-    if entry.get('aggregation_algorithm') != 'FedDisco':
+    if not _feddisco_in_use(entry):
         entry.update(FEDDISCO_INACTIVE_VALUES)
         return
 
     for key, default in FEDDISCO_DEFAULTS.items():
         entry.setdefault(key, default)
+
+
+def _feddisco_in_use(entry: Dict) -> bool:
+    """Whether any level of the run applies FedDisco, and so reads its dials.
+
+    Under the hierarchical topology the cloud can run FedDisco over the edges
+    while the edges, and hence `aggregation_algorithm`, run FedAvg. Looking at
+    `aggregation_algorithm` alone would pin `feddisco_a` and `feddisco_b` to
+    their -1 sentinels in exactly that configuration - and since this function
+    writes into the configuration that runs, the cloud would then weigh the
+    edges with `a = b = -1` without anything failing.
+
+    Independent of the order in which the normalisations run: a hierarchical
+    entry without `cloud_aggregation_algorithm` uses the edge's rule, which the
+    first test already covers.
+    """
+    if entry.get('aggregation_algorithm') == 'FedDisco':
+        return True
+    return (entry.get('topology') == 'hierarchical'
+            and entry.get('cloud_aggregation_algorithm') == 'FedDisco')
+
+
+def normalize_hierarchy_keys(entry: Dict) -> None:
+    """Make the topology keys comparable across runs, in place.
+
+    `topology` defaults to 'star', which is what every row written before the
+    hierarchy existed was - so those rows keep matching a new star run. Under
+    the star the four hierarchy dials are pinned to sentinels; under the
+    hierarchy their defaults are backfilled, and the cloud's rule defaults to
+    the edge's, so that a configuration declaring
+    `cloud_aggregation_algorithm` equal to `aggregation_algorithm` and one
+    leaving it out are recognised as the same experiment.
+
+    Args:
+        entry: a generated configuration or a CSV row. Modified in place.
+    """
+    entry.setdefault('topology', 'star')
+    if entry['topology'] != 'hierarchical':
+        entry.update(HIERARCHY_INACTIVE_VALUES)
+        return
+
+    for key, default in HIERARCHY_DEFAULTS.items():
+        entry.setdefault(key, default)
+    if entry.get('cloud_aggregation_algorithm') in (None, '', 'n/a'):
+        entry['cloud_aggregation_algorithm'] = entry.get('aggregation_algorithm')
 
 
 def normalize_augmentation_keys(entry: Dict) -> None:

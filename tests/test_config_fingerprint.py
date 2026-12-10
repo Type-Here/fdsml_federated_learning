@@ -125,3 +125,88 @@ def test_a_config_with_no_partition_keys_defaults_to_stratified():
     entry = {}
     normalize_partition_keys(entry)
     assert entry["partition_strategy"] == "stratified"
+
+# ---------------------------------------------------------------------------
+# The hierarchical topology
+# ---------------------------------------------------------------------------
+from config_fingerprint import (  # noqa: E402
+    HIERARCHY_DEFAULTS,
+    normalize_feddisco_keys,
+    normalize_hierarchy_keys,
+)
+
+
+def full_fingerprint(entry):
+    """All the normalisations the grid search applies, hierarchy first."""
+    entry = dict(entry)
+    normalize_hierarchy_keys(entry)
+    normalize_partition_keys(entry)
+    normalize_feddisco_keys(entry)
+    return get_config_fingerprint(entry, KEYS)
+
+
+STAR_ROW = {"aggregation_algorithm": "FedAvg", "num_clients": 8,
+            "partition_strategy": "dirichlet", "dirichlet_alpha": 0.1}
+
+
+def hier(**overrides):
+    entry = dict(STAR_ROW, topology="hierarchical", num_edges=2, cloud_period=3,
+                 edge_grouping="similar")
+    entry.update(overrides)
+    return entry
+
+
+def test_rows_written_before_the_hierarchy_still_match_a_star_run():
+    assert full_fingerprint(STAR_ROW) == full_fingerprint(dict(STAR_ROW, topology="star"))
+
+
+def test_hierarchy_dials_mean_nothing_under_the_star():
+    assert full_fingerprint(dict(STAR_ROW, num_edges=4, cloud_period=10)) == \
+        full_fingerprint(STAR_ROW)
+
+
+def test_a_hierarchical_run_is_not_its_star_twin():
+    """Without the topology keys the grid would skip every hierarchical run as done."""
+    assert full_fingerprint(hier()) != full_fingerprint(STAR_ROW)
+
+
+def test_each_hierarchy_axis_makes_a_distinct_run():
+    base = full_fingerprint(hier())
+    for change in ({"cloud_period": 5}, {"edge_grouping": "diverse"},
+                   {"num_edges": 4}, {"cloud_aggregation_algorithm": "FedDisco"}):
+        assert full_fingerprint(hier(**change)) != base, change
+
+
+def test_cloud_rule_defaults_to_the_edge_rule():
+    assert full_fingerprint(hier()) == \
+        full_fingerprint(hier(cloud_aggregation_algorithm="FedAvg"))
+
+
+def test_feddisco_dials_survive_when_only_the_cloud_runs_feddisco():
+    entry = hier(cloud_aggregation_algorithm="FedDisco", feddisco_a=0.5, feddisco_b=0.1)
+    normalize_hierarchy_keys(entry)
+    normalize_feddisco_keys(entry)
+    assert (entry["feddisco_a"], entry["feddisco_b"]) == (0.5, 0.1)
+
+
+def test_feddisco_dials_survive_in_either_normalisation_order():
+    entry = hier(cloud_aggregation_algorithm="FedDisco")
+    normalize_feddisco_keys(entry)
+    normalize_hierarchy_keys(entry)
+    assert entry["feddisco_a"] != -1.0
+
+
+def test_feddisco_dials_are_still_pinned_when_no_level_uses_feddisco():
+    entry = hier(feddisco_a=0.5)
+    normalize_hierarchy_keys(entry)
+    normalize_feddisco_keys(entry)
+    assert entry["feddisco_a"] == -1.0
+
+
+def test_hierarchy_defaults_mirror_the_code_that_reads_them():
+    from hierarchy import spec_from_config
+    spec = spec_from_config({"topology": "hierarchical", "num_clients": 8,
+                             "global_epoch": 30, "aggregation_algorithm": "FedAvg"})
+    assert (spec.num_edges, spec.cloud_period, spec.edge_grouping) == (
+        HIERARCHY_DEFAULTS["num_edges"], HIERARCHY_DEFAULTS["cloud_period"],
+        HIERARCHY_DEFAULTS["edge_grouping"])
