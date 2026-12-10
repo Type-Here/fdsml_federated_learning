@@ -29,6 +29,11 @@ class FederatedServer:
     global model, and serves a status dashboard.
     """
 
+    # The class that owns the global model, its metrics and its checkpoint. A
+    # class attribute so that a subclass can extend the aggregator without the
+    # server building a second model to replace the first one.
+    aggregator_class = ExtendedAggregator
+
     def __init__(self, config: Dict):
         self.config: Dict = config
         self.logger: logging.Logger = self._setup_logger()
@@ -48,7 +53,7 @@ class FederatedServer:
         self.client_metrics_buffer: List[Dict] = []  # For 'metrics_first' strategy
         self.total_training_size_in_round: int = 0
 
-        self.aggregator = ExtendedAggregator(self.config, self.logger)
+        self.aggregator = self.aggregator_class(self.config, self.logger)
 
         # --- Per-client identity ------------------------------------
         # `samples_per_class` used to be appended to a flat list, which threw
