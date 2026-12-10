@@ -15,10 +15,12 @@
 # ------------------------------------------------------------
 # ON GOOGLE COLAB: do NOT install this file as-is.
 # Colab ships its own torch + numpy; re-pinning numpy==1.26.4 breaks the
-# preinstalled CUDA torch. Install only what is missing:
-#   !pip install phe==1.5.0 gmpy2==2.3.1 flask-socketio==5.1.1 python-socketio==5.3.0 \
-#                eventlet==0.35.2 imagecorruptions thop
-# and leave numpy / torch / torchvision / scikit-learn alone.
+# preinstalled CUDA torch. Install only what is missing, unpinned:
+#   !pip install phe gmpy2 flask-socketio python-socketio eventlet \
+#                imagecorruptions thop "setuptools<81"
+# and leave numpy / torch / torchvision / scikit-learn alone. The pins below
+# belong to this file's own environment: Colab ships Flask 3, under which the
+# pinned flask-socketio 5.1.1 fails to import (`_request_ctx_stack`).
 # ------------------------------------------------------------
 # ============================================================
 

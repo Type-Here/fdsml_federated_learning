@@ -64,9 +64,11 @@ roughly doubles the time per round.
 !git clone -b features/hierarchical https://github.com/Type-Here/fdsml_federated_learning.git fdsml
 %cd fdsml
 
-# 2. Install only what Colab is missing. Do NOT install requirements_gpu.txt
-#    as-is: re-pinning numpy==1.26.4 breaks the preinstalled CUDA torch.
-!pip install -q phe==1.5.0 gmpy2==2.3.1 flask-socketio==5.1.1 python-socketio==5.3.0 eventlet==0.35.2
+# 2. Install only what Colab is missing, unpinned. Do NOT install
+#    requirements_gpu.txt as-is: re-pinning numpy==1.26.4 breaks the
+#    preinstalled CUDA torch, and the pinned flask-socketio 5.1.1 does not
+#    import under the Flask 3 that Colab ships.
+!pip install -q phe gmpy2 flask-socketio python-socketio eventlet
 
 # 3. Build the dataset (downloads ~200 MB).
 !python datasets_prep/prepare_gtsrb.py --splits train
