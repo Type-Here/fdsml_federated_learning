@@ -20,11 +20,14 @@ from config_fingerprint import (
     normalize_augmentation_keys,
     normalize_feddisco_keys,
     normalize_fipa_keys,
+    normalize_hierarchy_keys,
     normalize_partition_keys,
 )
 from trusted_authority import TrustedAuthority
 from seeding import seed_from_config
 import federated_server
+import federated_server_hier
+from hierarchy import is_hierarchical
 import run_multiple_clients
 
 # Default number of federated simulations run at the same time. Sized for a
@@ -86,7 +89,9 @@ def start_server_thread(config: Dict, server_instance_ref: List) -> None:
     port = config['port']
     print(f"[Worker {worker_id}] Starting server thread on port {port}...")
     try:
-        server = federated_server.FederatedServer(config);
+        server_class = (federated_server_hier.HierarchicalFederatedServer
+                        if is_hierarchical(config) else federated_server.FederatedServer)
+        server = server_class(config);
         server_instance_ref.append(server);
         server.run()
     except Exception as e:
@@ -238,6 +243,7 @@ def main(config_path: str = GRID_SEARCH_CONFIG_PATH):
                 # Normalizza la riga del CSV nello stesso modo in cui normalizzeremo le nuove config
                 model_name_from_row = row.get('model_name', '')
                 if row.get('aggregation_algorithm') != "FedProx": row['fedprox_mu'] = '0.0'
+                normalize_hierarchy_keys(row)
                 normalize_partition_keys(row)
                 normalize_fipa_keys(row)
                 normalize_feddisco_keys(row)
@@ -274,6 +280,7 @@ def main(config_path: str = GRID_SEARCH_CONFIG_PATH):
                                                   f"\n[{total_generated_configs}] Generated Raw Config:\n{json.dumps(hyper_config, indent=2)}")
 
                 if hyper_config.get('aggregation_algorithm') != "FedProx": hyper_config['fedprox_mu'] = 0.0
+                normalize_hierarchy_keys(hyper_config)
                 normalize_partition_keys(hyper_config)
                 normalize_fipa_keys(hyper_config)
                 normalize_feddisco_keys(hyper_config)
