@@ -53,22 +53,51 @@ def load_json(filename: str) -> Dict:
 
 
 def append_results_to_csv(csv_path: str, run_summary: Dict, lock: multiprocessing.Lock):
+    """Append one run's summary, keeping every column under its own header.
+
+    Rows are written in the order of the header already in the file. A row
+    that brings keys the header lacks - a configuration key introduced after
+    the file was started - makes the file be rewritten once with the merged
+    header: the existing columns keep their place, the new ones are added at
+    the end and are empty for the older rows. Writing such a row against the
+    old header instead would shift every value after the first new key into
+    the wrong column, and the next launch would read wrong fingerprints from it.
+
+    The rewrite goes through a temporary file and `os.replace`, so an
+    interruption leaves either the old file or the new one, never half of each.
+    """
     lock.acquire()
     try:
-        all_keys = set(run_summary.keys())
+        header: List[str] = []
+        existing_rows: List[Dict] = []
         if os.path.exists(csv_path) and os.path.getsize(csv_path) > 0:
             with open(csv_path, 'r', newline='', encoding='utf-8') as f:
-                reader = csv.reader(f)
-                header = next(reader)
-                all_keys.update(header)
+                reader = csv.DictReader(f)
+                header = list(reader.fieldnames or [])
+                missing = [k for k in run_summary if k not in header]
+                if missing:
+                    existing_rows = list(reader)
+        else:
+            missing = []
 
-        file_is_empty = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
-        with open(csv_path, mode='a', newline='', encoding='utf-8') as f:
-            fieldnames = sorted(list(all_keys))
-            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
-            if file_is_empty:
+        if not header:
+            with open(csv_path, mode='w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=sorted(run_summary), extrasaction='ignore')
                 writer.writeheader()
-            writer.writerow(run_summary)
+                writer.writerow(run_summary)
+        elif missing:
+            fieldnames = header + sorted(missing)
+            temporary = csv_path + '.tmp'
+            with open(temporary, mode='w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
+                writer.writeheader()
+                writer.writerows(existing_rows)
+                writer.writerow(run_summary)
+            os.replace(temporary, csv_path)
+        else:
+            with open(csv_path, mode='a', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=header, extrasaction='ignore')
+                writer.writerow(run_summary)
     finally:
         lock.release()
 

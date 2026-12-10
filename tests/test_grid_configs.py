@@ -130,3 +130,40 @@ def test_encryption_grid_pairs_every_encrypted_run_with_its_plaintext_twin():
         pairs.setdefault(config['aggregation_algorithm'], set()).add(config['encryption_mode'])
     assert pairs == {a: {'no_encryption', 'direct_encrypted_update'}
                      for a in ('FedAvg', 'FedProx', 'FedDisco')}
+
+
+# ---------------------------------------------------------------------------
+# The results file
+# ---------------------------------------------------------------------------
+import csv  # noqa: E402
+import multiprocessing  # noqa: E402
+
+
+def _read(path):
+    with open(path, newline='', encoding='utf-8') as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_a_row_with_new_keys_does_not_shift_the_columns(tmp_path):
+    path = str(tmp_path / 'results.csv')
+    lock = multiprocessing.Lock()
+    old = {'model_name': 'ResNet18', 'best_f1': '0.6', 'seed': '42'}
+    grid.append_results_to_csv(path, old, lock)
+    # A key that sorts before the old ones, as `cloud_period` sorts before `model_name`.
+    new = {'model_name': 'ResNet18', 'best_f1': '0.7', 'seed': '42', 'cloud_period': '3'}
+    grid.append_results_to_csv(path, new, lock)
+    grid.append_results_to_csv(path, dict(new, best_f1='0.8'), lock)
+
+    rows = _read(path)
+    assert [r['best_f1'] for r in rows] == ['0.6', '0.7', '0.8']
+    assert [r['model_name'] for r in rows] == ['ResNet18'] * 3
+    assert [r['cloud_period'] for r in rows] == ['', '3', '3']
+    assert not (tmp_path / 'results.csv.tmp').exists()
+
+
+def test_a_row_with_fewer_keys_leaves_its_missing_columns_empty(tmp_path):
+    path = str(tmp_path / 'results.csv')
+    lock = multiprocessing.Lock()
+    grid.append_results_to_csv(path, {'a': '1', 'b': '2', 'c': '3'}, lock)
+    grid.append_results_to_csv(path, {'a': '4', 'c': '6'}, lock)
+    assert _read(path) == [{'a': '1', 'b': '2', 'c': '3'}, {'a': '4', 'b': '', 'c': '6'}]
