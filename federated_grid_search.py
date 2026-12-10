@@ -84,6 +84,82 @@ def generate_configurations(base_config: Dict, search_space: Dict) -> Generator[
         yield config
 
 
+def grid_search_keys(base_grid_config: Dict) -> Set[str]:
+    """The keys that identify a run: every search axis, plus the extra ones.
+
+    Every axis of `common_search_space`, of every block in `search_blocks` and
+    of every model's search space counts. `EXTRA_FINGERPRINT_KEYS` are added so
+    that a key declared as a fixed parameter rather than as an axis still
+    counts: without it, two runs differing only in `dirichlet_alpha` would look
+    identical and the second would be skipped.
+
+    `seed` is deliberately NOT fingerprinted. Adding it would make every row
+    already in a results file (which has no seed column) differ from a new run,
+    re-queueing the entire previous grid. Seed-variance runs would need a
+    backfill of the default onto the existing rows first.
+    """
+    keys = set(base_grid_config['common_search_space'].keys())
+    for block in base_grid_config.get('search_blocks', []):
+        keys.update(block.keys())
+    for model_params in base_grid_config['model_specific_search_space'].values():
+        keys.update(model_params.keys())
+    keys.update(EXTRA_FINGERPRINT_KEYS)
+    return keys
+
+
+def normalize_generated_config(hyper_config: Dict, model_name: str) -> None:
+    """Pin every key that means nothing for this run to one value, in place.
+
+    The same normalisation is applied to the rows read back from the results
+    file in `main`, so a configuration and the row it produced share one
+    fingerprint. The hierarchy keys go first because the FedDisco keys depend
+    on which levels of the run apply FedDisco.
+    """
+    if hyper_config.get('aggregation_algorithm') != "FedProx": hyper_config['fedprox_mu'] = 0.0
+    normalize_hierarchy_keys(hyper_config)
+    normalize_partition_keys(hyper_config)
+    normalize_fipa_keys(hyper_config)
+    normalize_feddisco_keys(hyper_config)
+    normalize_augmentation_keys(hyper_config)
+    if 'ResNet' in model_name or 'GoogLeNet' in model_name or 'AlexNet' in model_name:
+        # setdefault, NOT assignment: this block only normalizes keys so
+        # that fingerprints match across runs. A hard assignment here
+        # overrode whatever image_size the search space asked for,
+        # collapsing the axis to 224 and making the generated configs
+        # duplicates that the fingerprint check then discarded.
+        # Mirrors the CSV side, which already uses setdefault.
+        hyper_config.setdefault('image_size', 224)
+        hyper_config.setdefault('convnet_hidden1', -1)
+        hyper_config.setdefault('convnet_hidden2', -1)
+    elif 'ConvNet' in model_name:
+        hyper_config.setdefault('num_custom_layers', -1)
+
+
+def generate_run_configs(base_grid_config: Dict, fixed_params: Dict,
+                         search_keys: Set[str]) -> Generator[Tuple[Dict, FrozenSet], None, None]:
+    """Every configuration the grid file describes, normalised, with its fingerprint.
+
+    The search space of a run is `common_search_space`, overridden by one block
+    of `search_blocks` (if the file has any), overridden by the model's own
+    space. Blocks let one file describe several Cartesian products that share
+    most of their axes - for example a main sweep plus a narrower ablation -
+    and a configuration that two blocks both produce is yielded twice with the
+    same fingerprint, so the caller's deduplication keeps one.
+    """
+    common_search_space = base_grid_config['common_search_space']
+    blocks = base_grid_config.get('search_blocks') or [{}]
+    for dataset_info in base_grid_config['datasets']:
+        for model_name, specific_params in base_grid_config['model_specific_search_space'].items():
+            model_base_config = fixed_params.copy()
+            model_base_config.update({'dataset_name': dataset_info['name'], 'dataset_path': dataset_info['path'],
+                                      'num_classes': dataset_info['num_classes'], 'model_name': model_name})
+            for block in blocks:
+                search_space = {**common_search_space, **block, **specific_params}
+                for hyper_config in generate_configurations(model_base_config, search_space):
+                    normalize_generated_config(hyper_config, model_name)
+                    yield hyper_config, get_config_fingerprint(hyper_config, search_keys)
+
+
 def start_server_thread(config: Dict, server_instance_ref: List) -> None:
     worker_id = config.get('worker_id', 'N/A');
     port = config['port']
@@ -220,21 +296,7 @@ def main(config_path: str = GRID_SEARCH_CONFIG_PATH):
     os.makedirs(directory_path, exist_ok=True)
 
     executed_fingerprints: Set[FrozenSet[Tuple[str, str]]] = set()
-    common_search_space = base_grid_config['common_search_space']
-    model_specific_search_space = base_grid_config['model_specific_search_space']
-
-    all_possible_search_keys = set(common_search_space.keys())
-    for model_params in model_specific_search_space.values():
-        all_possible_search_keys.update(model_params.keys())
-    # The partitioning keys are listed explicitly so they count towards the
-    # fingerprint even when a config declares them as fixed parameters rather
-    # than as search axes. Without this, two runs differing only in
-    # `dirichlet_alpha` would look identical and the second would be skipped.
-    all_possible_search_keys.update(EXTRA_FINGERPRINT_KEYS)
-    # NOTE: `seed` is deliberately NOT fingerprinted. Adding it would make every
-    # row the lab already produced (which has no seed column) differ from a new
-    # run, re-queueing the entire previous grid. If we ever want seed-variance
-    # runs, that needs a backfill of the default onto the CSV rows first.
+    all_possible_search_keys = grid_search_keys(base_grid_config)
 
     if os.path.exists(shared_csv_path) and os.path.getsize(shared_csv_path) > 0:
         with open(shared_csv_path, 'r', newline='', encoding='utf-8') as f:
@@ -261,56 +323,26 @@ def main(config_path: str = GRID_SEARCH_CONFIG_PATH):
     print(f"Loaded {len(executed_fingerprints)} fingerprints of previously executed configurations.")
 
     fixed_params = {k: v for k, v in base_grid_config.items() if
-                    k not in ['datasets', 'common_search_space', 'model_specific_search_space']}
+                    k not in ['datasets', 'common_search_space', 'search_blocks', 'model_specific_search_space']}
     fixed_params['shared_csv_path'] = shared_csv_path
     configs_to_run_count = 0
     total_generated_configs = 0
 
-    for dataset_info in base_grid_config['datasets']:
-        # Itera sui modelli *attualmente attivi* nel file di configurazione
-        for model_name, specific_params in model_specific_search_space.items():
-            model_base_config = fixed_params.copy()
-            model_base_config.update({'dataset_name': dataset_info['name'], 'dataset_path': dataset_info['path'],
-                                      'num_classes': dataset_info['num_classes'], 'model_name': model_name})
-            current_search_space = {**common_search_space, **specific_params}
+    for hyper_config, fingerprint in generate_run_configs(base_grid_config, fixed_params,
+                                                          all_possible_search_keys):
+        total_generated_configs += 1
+        if VERBOSE_DUPLICATE_CHECK: print("-" * 50,
+                                          f"\n[{total_generated_configs}] Normalized Config:\n{json.dumps(hyper_config, indent=2)}",
+                                          f"\n -> Fingerprint: {fingerprint}")
 
-            for hyper_config in generate_configurations(model_base_config, current_search_space):
-                total_generated_configs += 1
-                if VERBOSE_DUPLICATE_CHECK: print("-" * 50,
-                                                  f"\n[{total_generated_configs}] Generated Raw Config:\n{json.dumps(hyper_config, indent=2)}")
+        if fingerprint in executed_fingerprints:
+            if VERBOSE_DUPLICATE_CHECK: print(" -> STATUS: DUPLICATE - Skipping.")
+            continue
 
-                if hyper_config.get('aggregation_algorithm') != "FedProx": hyper_config['fedprox_mu'] = 0.0
-                normalize_hierarchy_keys(hyper_config)
-                normalize_partition_keys(hyper_config)
-                normalize_fipa_keys(hyper_config)
-                normalize_feddisco_keys(hyper_config)
-                normalize_augmentation_keys(hyper_config)
-                if 'ResNet' in model_name or 'GoogLeNet' in model_name or 'AlexNet' in model_name:
-                    # setdefault, NOT assignment: this block only normalizes keys so
-                    # that fingerprints match across runs. A hard assignment here
-                    # overrode whatever image_size the search space asked for,
-                    # collapsing the axis to 224 and making the generated configs
-                    # duplicates that the fingerprint check then discarded.
-                    # Mirrors the CSV side, which already uses setdefault.
-                    hyper_config.setdefault('image_size', 224)
-                    hyper_config.setdefault('convnet_hidden1', -1)
-                    hyper_config.setdefault('convnet_hidden2', -1)
-                elif 'ConvNet' in model_name:
-                    hyper_config.setdefault('num_custom_layers', -1)
-                if VERBOSE_DUPLICATE_CHECK: print(f" -> Normalized Config:\n{json.dumps(hyper_config, indent=2)}")
-
-                fingerprint = get_config_fingerprint(hyper_config, all_possible_search_keys)
-
-                if VERBOSE_DUPLICATE_CHECK: print(f" -> Fingerprint: {fingerprint}")
-
-                if fingerprint in executed_fingerprints:
-                    if VERBOSE_DUPLICATE_CHECK: print(" -> STATUS: DUPLICATE - Skipping.")
-                    continue
-
-                if VERBOSE_DUPLICATE_CHECK: print(" -> STATUS: NEW - Adding to queue.")
-                executed_fingerprints.add(fingerprint)
-                task_queue.put(hyper_config)
-                configs_to_run_count += 1
+        if VERBOSE_DUPLICATE_CHECK: print(" -> STATUS: NEW - Adding to queue.")
+        executed_fingerprints.add(fingerprint)
+        task_queue.put(hyper_config)
+        configs_to_run_count += 1
 
     print("=" * 80)
     print(f"Generated {total_generated_configs} total configurations.")
