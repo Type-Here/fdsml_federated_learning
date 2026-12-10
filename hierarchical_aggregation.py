@@ -2,10 +2,7 @@
 
 `hierarchy.py` decides who sits under which edge and how much each child
 weighs; this module applies those decisions to model weights, in plaintext or
-under Paillier. It imports neither torch nor the server, so the whole state
-machine - including the claim that a hierarchy with a cloud aggregation every
-round computes exactly what the star does - is testable on a machine without
-a GPU stack.
+under Paillier. It imports neither torch nor the server.
 
 Every node holds a model in the form the rest of the codebase already uses,
 **(weights, denominator)**: the parameters are `weights / denominator`, the
@@ -31,9 +28,9 @@ safe: Paillier is fixed point with a ceiling, and a second multiplication in
 cascade - the edge by its weights, then the cloud by its own - spends that
 ceiling twice. Folding gives the same result (the rule is linear in the client
 models) for the budget of one multiplication, the one the star already spends.
-The cloud can hand each edge its `w_e` before the round, because it depends
-only on the edge's data size and label counts, so this is what a real
-deployment would do too, not a simulation shortcut.
+It also maps onto a distributed deployment: `w_e` depends only on the edge's
+data size and label counts, so the cloud can send it to the edge before the
+round and the edge applies the folded weights itself.
 """
 
 import logging

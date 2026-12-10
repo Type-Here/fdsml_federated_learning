@@ -17,8 +17,8 @@ server, except that the weights are those of their own edge.
 Evaluating only after cloud rounds is what keeps the inherited bookkeeping
 valid: best-model tracking, early stopping and the checkpoint all assume that
 what is being evaluated is one global model. Between two cloud rounds there is
-no such model, only one per edge. A consequence worth knowing when reading the
-results: `early_stop_patience` counts cloud rounds.
+no such model, only one per edge. As a consequence `early_stop_patience`
+counts cloud rounds.
 
 The traffic of each link is measured on the payloads actually built - the
 length of the pickled weights - and written per round to the metrics

@@ -9,13 +9,12 @@ of a star for its own clients and a leaf of the cloud's star.
                cloud     -> aggregates the edges every `cloud_period` rounds,
                             and every edge restarts from the global model
 
-This module holds the small amount of policy that topology needs - validating
-the configuration, the round calendar, which client sits under which edge, and
-the per-level aggregation weights - as pure functions over numbers. The state
+This module holds the policy of that topology - validating the
+configuration, the round calendar, which client sits under which edge, and the
+per-level aggregation weights - as pure functions over numbers. The state
 machine that applies them to model weights, in plaintext or under Paillier, is
-`hierarchical_aggregation.py`. Both are torch-free on purpose, like
-`aggregation_policy`: they are the parts that decide what a run computes, so
-they are the parts worth being able to test on a machine without a GPU stack.
+`hierarchical_aggregation.py`. Neither imports torch, so both run wherever
+`aggregation_policy` does.
 
 One fact shapes everything below. With a size-weighted rule (FedAvg) and a
 cloud aggregation every round, the hierarchy computes exactly what the star
@@ -58,16 +57,16 @@ GROUPINGS = ("contiguous", "random", "similar", "diverse")
 # FedDisco are both linear in the client models once their weights are known,
 # so they can be applied per level and folded into one weight per client.
 #
-# FIPA is not here, and not by omission: its consensus curvature
-# `H = sum_m a_m H_m` is defined over all the clients of a round, and the
-# encrypted route fuses a per-client operator built from that global H. A
-# per-edge FIPA would be a different algorithm with its own design.
+# FIPA is excluded: its consensus curvature `H = sum_m a_m H_m` is defined over
+# all the clients of a round, and its encrypted route fuses a per-client
+# operator built from that global H. A per-edge FIPA would be a different
+# algorithm with its own design.
 HIERARCHY_RULES = SUM_WEIGHTED_BY_SIZE + ("FedDisco",)
 
 # Above this many candidate partitions the exhaustive search for `similar` /
-# `diverse` stops being instant. 8 clients in 2 edges are 35 partitions, 16 in
-# 4 are 2.6 million; nothing planned comes near the limit, and a configuration
-# that does should fail loudly rather than hang the server at startup.
+# `diverse` stops being instant: 8 clients in 2 edges are 35 partitions, 16 in
+# 4 are 2.6 million. Past the limit the configuration is refused rather than
+# left to stall the server at startup.
 MAX_PARTITIONS = 200_000
 
 

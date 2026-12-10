@@ -1,10 +1,9 @@
 """The hierarchical state machine, checked against the star it generalises.
 
-The reference is the real star code path - `ExtendedAggregator`, reached by
-replacing the one torch-dependent module (`model_manager`) with a stub, as
-`test_aggregator_fipa.py` does - not a re-derivation of it. So "the hierarchy
-with a cloud aggregation every round computes what the star computes" is
-checked against the code that produced every existing result.
+The reference is the star's own aggregation code, `ExtendedAggregator`,
+reached by replacing the one torch-dependent module (`model_manager`) with a
+stub, as `test_aggregator_fipa.py` does, rather than a re-derivation of its
+formula.
 
 Encrypted cases use a real 128-bit Paillier keypair, the Trusted Authority's
 length, on models small enough to encrypt in well under a second.
