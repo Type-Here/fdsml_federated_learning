@@ -24,8 +24,9 @@ one model, one checkpoint joining the two halves.
 | **FIPA** | per-parameter aggregation weights from Fisher curvature | run, plaintext and encrypted — **measured, and it loses to FedAvg** |
 | **Test-time adaptation** | BatchNorm adaptation + a bank of corruption-specific states | **complete and measured** |
 | Full experiment grid | 60 runs, ~111 h | in progress |
+| **Hierarchical topology** | client → edge → cloud, plaintext and encrypted | code complete and tested without a GPU, **not yet run on a GPU** |
 
-249 tests, all runnable without a GPU: `pytest tests/ -q`.
+344 tests, all runnable without a GPU: `pytest tests/ -q`.
 
 ---
 
@@ -273,6 +274,59 @@ invisible; it appears exactly when the partition becomes non-IID.
 
 ---
 
+## Hierarchical topology
+
+The star - every client talking to one server - replicated on two levels: each
+client reports to an **edge** aggregator, the edges report to the **cloud**.
+Edges aggregate their own clients every round; the cloud aggregates the edges
+every `cloud_period` rounds, and every edge then restarts from the global model.
+
+```
+            [cloud]                 every cloud_period rounds
+           /       \
+      [edge 0]   [edge 1]           every round
+      / | | \     / | | \
+     c0 c1 c2 c3 c4 c5 c6 c7        unchanged clients
+```
+
+**The edges live inside the server process** (`federated_server_hier.py`), as
+aggregation states, the same way the clients are threads of one process. The
+clients are unchanged: they receive their edge's weights and a denominator, with
+the same payload keys as from the star server.
+
+**With FedAvg and a cloud round every round the hierarchy is the star.** The
+cloud's sum of the edges' sums `sum_e sum_{k in e} n_k W_k` is the star's
+`sum_k n_k W_k`, grouped differently (`n_k` = client k's training samples,
+`W_k` = its weights). The tests check this against the star's own code: equal
+up to float32 rounding in plaintext and **bit for bit under Paillier**, where
+the arithmetic is on integers. The topology changes the result only through
+three levers:
+
+| lever | what it changes |
+|---|---|
+| `cloud_period > 1` | the edges train apart between two synchronisations |
+| `edge_grouping` | `similar` puts clients with alike label distributions under one edge (edges as skewed as possible), `diverse` the opposite (each edge nearly balanced). Both are found by trying every balanced partition |
+| a non-linear rule | FedDisco applied per level - among an edge's clients, then among the edges on their pooled label counts - is a different rule from FedDisco over all clients |
+
+**Two levels of weights, one multiplication per ciphertext.** At a cloud round
+each client's weight is the product of its weight within its edge and its edge's
+weight at the cloud, computed in plaintext and applied once. Applying the two
+levels in cascade instead multiplies every ciphertext twice, and on a real
+128-bit keypair that overflows Paillier's fixed-point ceiling as soon as 1% of a
+layer's values are near 1e-8 - the smallest values in the trained heads sit
+between 1.4e-8 and 1.3e-6 - with some coordinates decrypting to a plausible
+wrong number rather than raising. Folded, the margin is the star FedDisco's.
+
+Evaluation happens after cloud rounds only, so the best model, early stopping
+and the checkpoint always refer to a global model; `early_stop_patience` counts
+cloud rounds. Each round records the bytes on every link (`bytes_edge_to_client`,
+`bytes_client_to_edge`, `bytes_edge_to_cloud`, `bytes_cloud_to_edge`).
+`analysis/hierarchy_analysis.py` compares a hierarchical grid with the star,
+reading the star's score at the hierarchical run's cloud rounds so neither
+topology gets more chances to peak. Run instructions: `notebooks/HIER_RUNS.md`.
+
+---
+
 ## Test-time adaptation (`iot/`)
 
 Runs on one machine, after training. No server, no clients, no rounds: by the time
@@ -347,19 +401,24 @@ Ours — torch-free, testable anywhere
   config_fingerprint.py    grid deduplication
   augmentation.py          rigid geometry only; refuses anything photometric
   seeding.py               global seeding
+  hierarchy.py             hierarchical topology: validation, calendar, grouping, level weights
+  hierarchical_aggregation.py  the edges' and the cloud's models, plaintext and encrypted
+  analysis/hierarchy_analysis.py  hierarchy-vs-star tables and figures
 
 Ours — needs torch
   aggregator_ext.py        FedDisco and FIPA server side, checkpointing
   model_manager_ext.py     gradient collection, seeded shuffle, class remapping
+  federated_server_hier.py the server running the client-edge-cloud hierarchy
   iot/                     test-time adaptation (above)
 
 Configs, notebooks, tests
   grid_search_config.json              the 60-run grid
   grid_search_config_checkpoints.json  4 runs producing the adaptation checkpoint
+  grid_search_config_hier*.json        hierarchical grid, encrypted twins, smoke
   smoke_config*.json, test_config.json sanity runs
   diagnostics/                         narrow configs answering one question each
   notebooks/                           Colab notebooks and their run instructions
-  tests/                               249 tests, no GPU needed
+  tests/                               344 tests, no GPU needed
 ```
 
 `nets_benchmark.py`, `conv_models/resnet.py`, `readme.txt` and `start.txt` come from
@@ -389,6 +448,11 @@ identically and the second would be silently skipped.
 | `fipa_grad_batches` | all | mini-batches used to estimate the curvature |
 | `fipa_pinv_rtol` | 1e-8 | relative cut below which a curvature eigenvalue is dropped |
 | `train_augmentation` | false | rigid geometry only; see below |
+| `topology` | `star` | `hierarchical` for the client-edge-cloud topology |
+| `num_edges` | 2 | edges; must divide `num_clients` |
+| `cloud_period` | 1 | rounds between two cloud aggregations; `global_epoch` must be a multiple |
+| `edge_grouping` | `contiguous` | also `random`, `similar`, `diverse` |
+| `cloud_aggregation_algorithm` | = `aggregation_algorithm` | the cloud's rule: FedAvg, FedProx, FedLC or FedDisco |
 | `seed` | 42 | not fingerprinted, on purpose |
 | `num_parallel_executions` | 12 | concurrent runs; lower it off the lab machine |
 
@@ -402,6 +466,11 @@ Three constraints the code will not catch for you:
 - **Widening `dirichlet_alpha` does nothing while `partition_strategy` is
   `stratified`**, because alpha is pinned to a sentinel under an IID split.
 
+A grid file may also list `search_blocks`: each block overrides
+`common_search_space` and is expanded on its own, so one file can describe a
+main sweep plus narrower ablations. A configuration two blocks both produce runs
+once.
+
 Note that `global_epoch` is the number of **rounds**, not epochs — an inherited
 misnomer. `local_epoch` is the real epoch count.
 
@@ -412,6 +481,9 @@ misnomer. `local_epoch` is the real epoch count.
 | `grid_search_config.json` | do the aggregation rules differ under label skew? 4 algorithms x 3 alphas x 2 client counts x 2 local epochs, plaintext | 60 |
 | `grid_search_config_checkpoints.json` | produces the checkpoint the adaptation half consumes. A strict subset of the above, so the grid skips these | 4 |
 | `diagnostics/grid_search_config_encryption_cost.json` | what does Paillier cost? Both modes, 5 rounds | 8 |
+| `grid_search_config_hier.json` | hierarchy vs star: 3 algorithms x 2 alphas x 2 groupings, a `cloud_period` ablation, FedDisco per level | 19 |
+| `grid_search_config_hier_encryption.json` | the hierarchy under Paillier: encrypted runs and their plaintext twins, 9 rounds | 6 |
+| `grid_search_config_hier_smoke.json` | the hierarchical pipeline end to end on a subsample, both modes | 4 |
 
 Accuracy and encryption cost are separate grids on purpose: the encrypted path is
 designed to reproduce the plaintext one exactly, so running the whole comparison
@@ -457,6 +529,7 @@ config key, not a rewrite.
 | A real `time.sleep` on the eventlet hub before shutdown | The delay that existed to let the shutdown reach the clients was what stopped it being sent: runs finished and never exited | cooperative sleep, outside the lock |
 | Clients reconnected forever with no attempt limit | A finished run never returned, so its results row was never written | `reconnection_attempts` |
 | The stratified train/valid split checked one of its two requirements | The client with the *best* class coverage fell back to validating on a single track of a single class | unstratified retry instead of a degenerate one |
+| Results rows were appended in sorted-key order without rewriting the header | A row carrying a key the file did not have yet shifted every later value into the wrong column, and the next launch read wrong fingerprints | the header is merged and the file rewritten when a row brings new keys |
 
 **BatchNorm statistics are never federated, and this is left as it is.**
 `get_weights` returns trainable *parameters*; `running_mean` and `running_var` are
@@ -504,6 +577,7 @@ saying what it runs and what to check:
 | `smoke_tests_fl.ipynb` | end-to-end sanity runs — `SMOKE_TEST_1.md` (FedAvg, plaintext and encrypted), `SMOKE_TEST_FIPA.md` (both FIPA paths) |
 | `Diagnostics_and_TTA_Checkpoint_Training.ipynb` | the checkpoint runs (`CHECKPOINT_RUNS.md`) and the narrow diagnostic ladder (`DIAGNOSTIC_RUNS.md`) |
 | `TTA_RUN.ipynb` | builds the corrupted set and runs the four arms (`TTA_RUN.md`) |
+| `HIER_RUNS.md` | the hierarchical grids: cells to run on Colab and what a correct smoke run looks like |
 
 On Colab, install only what is missing (`phe`, `flask-socketio`, `python-socketio`,
 `eventlet`, `imagecorruptions`, `thop`, `gmpy2`) and leave the preinstalled
