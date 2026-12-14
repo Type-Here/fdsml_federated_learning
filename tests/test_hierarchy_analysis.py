@@ -137,3 +137,19 @@ def test_missing_sources_are_skipped(tmp_path):
     ha.main(['--star', str(tmp_path / 'a'), '--hier', str(tmp_path / 'b'),
              '--encryption', str(tmp_path / 'c'), '--out', out])
     assert 'No data' in open(os.path.join(out, 'hierarchy_tables.md')).read()
+
+
+def test_per_round_files_resolve_one_level_down_and_missing_ones_have_no_traffic(tmp_path):
+    # A grid copied off the training machine: the results file and `runs/` sit
+    # inside a `csv_<name>_<host>/` folder, one level below the directory given.
+    grid = str(tmp_path / 'copied' / 'csv_hier_host')
+    rounds = pd.DataFrame({'test_f1': [0.5, 0.6], 'bytes_edge_to_cloud': [0, 100],
+                           'bytes_cloud_to_edge': [0, 100]})
+    write_grid(grid, [({**COMMON, 'topology': 'hierarchical'}, rounds),
+                      ({**COMMON, 'topology': 'hierarchical'}, rounds)])
+    os.remove(os.path.join(grid, 'runs', 'run_1.csv'))
+    frame = ha.load_source(str(tmp_path / 'copied'))
+    assert frame['rounds_file'].iloc[0].endswith('run_0.csv')
+    assert frame['rounds_file'].iloc[1] == ''
+    assert ha.traffic_to_cloud(ha.read_rounds(frame['rounds_file'].iloc[0]))[0] == 200
+    assert np.isnan(ha.traffic_to_cloud(ha.read_rounds(frame['rounds_file'].iloc[1]))[0])
