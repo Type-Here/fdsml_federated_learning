@@ -89,13 +89,16 @@ def load_source(directory: Optional[str]) -> pd.DataFrame:
     if 'topology' not in frame:
         frame['topology'] = 'star'
     frame['topology'] = frame['topology'].fillna('star')
-    runs_dir = os.path.join(directory, 'runs')
+    # Per-round files are found by basename anywhere under `directory`: a grid
+    # copied off the training machine keeps its `runs/` folder next to the
+    # results file's folder, not necessarily directly under `directory`.
+    per_round = {os.path.basename(p): p
+                 for p in glob.glob(os.path.join(directory, '**', 'runs', '*.csv'), recursive=True)}
 
     def resolve(path: object) -> str:
         if not isinstance(path, str) or not path:
             return ''
-        candidate = os.path.join(runs_dir, os.path.basename(path.replace('\\', '/')))
-        return candidate if os.path.isfile(candidate) else ''
+        return per_round.get(os.path.basename(path.replace('\\', '/')), '')
 
     frame['rounds_file'] = frame['dataframe_path'].map(resolve)
     return frame
@@ -182,7 +185,13 @@ def traffic_to_cloud(rounds: pd.DataFrame) -> Tuple[float, float]:
     every client payload crosses the server's link both ways every round, which
     is what the hierarchy measured on its client links
     (`bytes_client_to_edge + bytes_edge_to_client`) - the payloads are the same.
+
+    A run whose per-round file is missing has no traffic record at all, so it
+    gets NaN rather than 0 bytes, which would read as a run that sent nothing.
     """
+    if rounds.empty:
+        return float('nan'), float('nan')
+
     def total(*columns: str) -> float:
         return float(sum(rounds[c].fillna(0).sum() for c in columns if c in rounds))
 
